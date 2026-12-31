@@ -4,7 +4,7 @@ GitHub par code, Turso par database, Vercel par app. Domain ki zaroorat nahi, li
 
 ## 1. Database (Turso)
 1. https://app.turso.tech par GitHub se sign up karein. Free plan kaafi hai.
-2. Naya database banayein, naam `psx-portfolio`. Region mein Mumbai mile to wo chunein.
+2. Naya database banayein, naam `psx-portfolio`.
 3. Do cheezein copy karein: database ka **URL** (`libsql://...`) aur us ka **auth token** (read & write).
 
 Token password jaisa hai: kisi ko na bhejein, GitHub par na daalein.
@@ -21,7 +21,7 @@ Token password jaisa hai: kisi ko na bhejein, GitHub par na daalein.
 
 3. Deploy dabayein. Baad mein koi value badlein to Redeploy zaroori hai.
 
-Turso ka region Mumbai na ho to `vercel.json` mein `bom1` ki jagah us ke qareeb ka Vercel region likhein.
+`vercel.json` mein `syd1` (Sydney) is liye hai ke Turso database bhi Sydney (`aws-ap-southeast-2`) mein hai. Dono ek jagah hon to app tez chalti hai.
 
 ## 3. Istemal
 "Naya account" se invite code ke saath account banayein aur AKD PDFs upload karein. Kisi aur ko account dena ho to usay invite code dein. Naye account band karne hon to `PSX_INVITE` hata kar Redeploy karein.
