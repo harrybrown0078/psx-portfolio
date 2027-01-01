@@ -78,6 +78,13 @@ class Dividends(unittest.TestCase):
         self.assertEqual(market.parse_dividends(page), [["2025-12-30", .63], ["2026-01-05", 2.0], ["2026-03-09", 5.0]])
 
 
+class Pbkdf2(unittest.TestCase):
+    def test_same_as_hashlib(self):
+        import hashlib, pbkdf2
+        for pw, salt, n in ((b"1234", b"s" * 16, 1), (b"", b"", 3), (b"x" * 64, b"ab", 50), (b"y" * 90, bytes(range(16)), 1000)):
+            self.assertEqual(pbkdf2.pbkdf2_hmac("sha256", pw, salt, n), hashlib.pbkdf2_hmac("sha256", pw, salt, n))
+
+
 class App(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

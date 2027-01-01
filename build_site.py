@@ -10,7 +10,7 @@ import market
 
 ROOT, OUT = Path(__file__).parent, Path(os.environ.get("SITE_OUT", "_site"))
 PREVIOUS = os.environ.get("PREVIOUS", "").rstrip("/")
-CODE = ("app.py", "akd_pdf.py", "market.py", "portfolio.py", "store.py")
+CODE = ("app.py", "akd_pdf.py", "market.py", "portfolio.py", "store.py", "pbkdf2.py")
 
 
 def old(name):

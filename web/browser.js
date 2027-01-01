@@ -23,12 +23,13 @@
     for (const d of ['/psx', '/record']) py.FS.mkdir(d);
     py.FS.mount(py.FS.filesystems.IDBFS, {}, '/record');
     await new Promise((ok, bad) => py.FS.syncfs(true, e => e ? bad(e) : ok()));
-    await Promise.all(['app.py', 'akd_pdf.py', 'market.py', 'portfolio.py', 'store.py', 'pypdf.zip'].map(async f =>
+    await Promise.all(['app.py', 'akd_pdf.py', 'market.py', 'portfolio.py', 'store.py', 'pbkdf2.py', 'pypdf.zip'].map(async f =>
       py.FS.writeFile('/psx/' + f, new Uint8Array(await file('py/' + f, 'arrayBuffer')))));
     run = py.runPython(`
 import os, sys, json, sqlite3, pathlib
 os.environ["PSX_DATA"] = "/record"
 sys.path[:0] = ["/psx", "/psx/pypdf.zip"]
+import pbkdf2  # before app: adds what this Python build lacks
 import app, market
 app.PUBLIC = False
 
