@@ -16,6 +16,7 @@ DATA = Path(os.environ.get("PSX_DATA", ROOT / "data"))
 PORT = int(os.environ.get("PSX_PORT", 8766))
 PUBLIC = True  # only main(), which listens on this computer alone, turns this off
 INVITE = os.environ.get("PSX_INVITE", "").strip()
+ADMIN = os.environ.get("PSX_ADMIN", "").strip()  # name of the account that may see every portfolio; online only
 FRESH, MAX_BODY, SESSION_DAYS = 300, 3_000_000, 30
 SYM = r"[A-Z0-9][A-Z0-9.\-]{0,14}"
 REFRESH_LOCK, READY = threading.Lock(), []
@@ -35,7 +36,7 @@ def setup():
         upgrade()
     with Db() as c:
         c.executescript("""
-        create table if not exists users(id integer primary key, name text not null unique collate nocase, pin text, client text, target real not null default 0, tax real not null default 15);
+        create table if not exists users(id integer primary key, name text not null unique collate nocase, pin text, client text, target real not null default 0, tax real not null default 15, email text);
         create table if not exists trades(id integer primary key, user_id integer not null references users(id) on delete cascade,
           date text not null, symbol text not null, side text not null check(side in ('BUY','SELL')), qty integer not null,
           rate real not null, charges real not null, amount real not null, memo text);
@@ -50,6 +51,11 @@ def setup():
         create table if not exists logos(symbol text primary key, image blob);
         create table if not exists sessions(token text primary key, user_id integer not null references users(id) on delete cascade, expires real not null);
         create table if not exists fails(key text primary key, n integer not null, at real not null);""")
+    with Db() as c:
+        c.execute("begin immediate")  # two servers may start at once
+        if "email" not in c.execute("select sql from sqlite_master where type='table' and name='users'").fetchone()[0]:
+            c.execute("alter table users add column email text")
+        c.execute("create unique index if not exists users_email on users(email)")
 
 
 def upgrade():
@@ -89,6 +95,22 @@ def check_name(name):
     if not 1 <= len(name) <= 40:
         raise Bad("Naam likhein (40 letters tak).")
     return name
+
+
+def check_email(email):
+    email = str(email or "").strip().lower()
+    if email and not (len(email) <= 120 and re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email)):
+        raise Bad("Email theek likhein.")
+    return email or None
+
+
+def is_admin(name):
+    """Compared as the database compares names (only a-z ignore case), so no look-alike letter passes."""
+    return bool(PUBLIC and ADMIN and name.encode().lower() == ADMIN.encode().lower())
+
+
+def taken(e):
+    return Bad("Is email ka account pehle se hai." if "email" in str(e) else "Is naam ka user pehle se hai.")
 
 
 def check_money(v, what):
@@ -135,15 +157,17 @@ def session_user(token):
 
 
 def login(b, ip):
-    """Locally a user is picked from the list; in public the name is typed and nothing reveals whether it exists."""
-    pin = str(b.get("pin") or "")[:200]
+    """Locally a user is picked from the list; in public the name or email is typed and nothing reveals whether it exists."""
+    pin, typed = str(b.get("pin") or "")[:200], str(b.get("name") or "").strip()
     with Db() as c:
-        u = c.execute("select * from users where name=?" if PUBLIC else "select * from users where id=?",
-                      (str(b.get("name") or "").strip() if PUBLIC else b.get("id"),)).fetchone()
+        if PUBLIC:
+            u = c.execute("select * from users where name=? or email=? order by name=? desc", (typed, typed.lower(), typed)).fetchone()
+        else:
+            u = c.execute("select * from users where id=?", (b.get("id"),)).fetchone()
     if not PUBLIC and not u:
         raise Bad("User nahi mila.", 404)
     if PUBLIC or u["pin"]:
-        name = digest(str(b.get("name") or (u["id"] if u else "")).strip().lower())[:16]
+        name = f"#{u['id']}" if u else digest(typed.lower())[:16]  # one limit, whether the name or the email is typed
         who, anyone = f"login:{ip}:{name}", "name:" + name
         limited(who)
         limited(anyone, 30)  # many addresses guessing at one account
@@ -169,13 +193,24 @@ def signup(b, ip):
             failed("invite:" + ip)
             failed("invite:all")
             raise Bad("Invite code ghalat hai.", 403)
-    name, pin = check_name(b.get("name")), check_pin(b.get("pin"))
+    return new_session(create_user(b))
+
+
+def create_user(b):
+    name, pin, email = check_name(b.get("name")), check_pin(b.get("pin")), check_email(b.get("email"))
+    new_name(name)
     try:
         with Db() as c:
-            uid = c.execute("insert into users(name,pin) values(?,?)", (name, pin)).lastrowid
-    except sqlite3.IntegrityError:
-        raise Bad("Is naam ka user pehle se hai.")
-    return new_session(uid)
+            if is_admin(name) and c.execute("select 1 from users limit 1").fetchone():
+                raise Bad("Ye naam istemal nahi ho sakta.")
+            return c.execute("insert into users(name,pin,email) values(?,?,?)", (name, pin, email)).lastrowid
+    except sqlite3.IntegrityError as e:
+        raise taken(e)
+
+
+def new_name(name):
+    if PUBLIC and "@" in name:  # it could be mistaken for somebody's email at login
+        raise Bad("Naam mein @ na likhein. Email apne khane mein likhein.")
 
 
 # ---------- trades ----------
@@ -329,9 +364,18 @@ def view(uid):
     divs = portfolio.dividends(trades, declared, calendar, u["tax"], fixes, today)
     out = portfolio.summary(trades, quotes, today, divs)
     held = {h["symbol"] for h in out["holdings"]}
-    return dict(out, user=dict(id=u["id"], name=u["name"], client=u["client"], target=u["target"], tax=u["tax"], pin=bool(u["pin"])),
+    return dict(out, user=dict(id=u["id"], name=u["name"], client=u["client"], target=u["target"], tax=u["tax"], pin=bool(u["pin"]),
+                          email=u["email"], admin=is_admin(u["name"])),
                 dividends=divs, trades=trades[::-1], history=portfolio.history(trades, closes), fetched=min(fetched) if fetched else None,
                 closes={s: list(v.items()) for s, v in closes.items() if s in held}, logos=sorted(names & syms))
+
+
+def existing(uid):
+    with Db() as c:
+        r = c.execute("select id from users where id=?", (uid if isinstance(uid, int) else 0,)).fetchone()
+    if not r:
+        raise Bad("User nahi mila.", 404)
+    return r[0]
 
 
 class Request:
@@ -368,6 +412,20 @@ class Request:
             raise Bad("Pehle login karein.", 401)
         return u
 
+    def admin(self):
+        uid = self.uid()
+        with Db() as c:
+            if not is_admin(c.execute("select name from users where id=?", (uid,)).fetchone()[0]):
+                raise Bad("Ye sirf admin ke liye hai.", 403)
+        return uid
+
+    def whose(self, b):
+        """The user whose prices to update: oneself, or for the admin anyone."""
+        if b.get("user") is None:
+            return self.uid()
+        self.admin()
+        return existing(b["user"])
+
     def run(self):
         try:
             # A plain link or form on another site cannot send this header.
@@ -391,9 +449,18 @@ class Request:
                 if not PUBLIC:
                     with Db() as c:
                         rows = [dict(r) for r in c.execute("select id, name, pin is not null as pin from users order by id")]
-                return self.send(200, dict(users=rows, public=PUBLIC, current=session_user(self.token())))
+                return self.send(200, dict(users=rows, public=PUBLIC, admin=bool(PUBLIC and ADMIN), current=session_user(self.token())))
             if path == "/api/portfolio":
                 return self.send(200, view(self.uid()))
+            if path == "/api/admin/users":
+                self.admin()
+                with Db() as c:
+                    return self.send(200, [dict(r) for r in c.execute(
+                        "select id, name, email, (select count(*) from trades where user_id=users.id) as trades,"
+                        " (select max(date) from trades where user_id=users.id) as last from users order by name collate nocase")])
+            if m := re.fullmatch(r"/api/admin/portfolio/(\d{1,15})", path):
+                self.admin()
+                return self.send(200, view(existing(int(m[1]))))
             if path == "/api/companies":
                 self.uid()
                 with Db() as c:
@@ -430,11 +497,24 @@ class Request:
                 with Db() as c:
                     c.execute("delete from sessions where token=?", (digest(self.token()),))
                 return self.send(200, {}, cookie="")
-            uid = self.uid()
             if path == "/api/refresh":
-                return self.send(200, refresh(uid, bool(b.get("force"))))
+                return self.send(200, refresh(self.whose(b), bool(b.get("force"))))
             if path == "/api/extras":
-                return self.send(200, extras(uid))
+                return self.send(200, extras(self.whose(b)))
+            if path == "/api/admin/users":
+                self.admin()
+                create_user(b)
+                return self.send(200, {})
+            if path == "/api/admin/password":
+                if self.admin() == existing(b.get("id")):
+                    raise Bad("Apna password apne naam wale button se badlein.")
+                pin = check_pin(b.get("pin"))
+                with Db() as c:
+                    c.execute("update users set pin=? where id=?", (pin, b["id"]))
+                    c.execute("delete from sessions where user_id=?", (b["id"],))
+                    c.execute("delete from fails where key=?", (f"name:#{b['id']}",))
+                return self.send(200, {})
+            uid = self.uid()
             if path == "/api/trades":
                 manual(uid, b)
                 return self.send(200, {})
@@ -455,16 +535,24 @@ class Request:
                 tax = check_money(b.get("tax"), "Dividend tax")
                 if tax > 100:
                     raise Bad("Dividend tax 0 se 100 ke darmiyan ho.")
+                email = check_email(b.get("email"))
                 try:
                     with Db() as c:
+                        old = c.execute("select name from users where id=?", (uid,)).fetchone()[0]
+                        if name != old:
+                            new_name(name)
+                            if is_admin(name) != is_admin(old):
+                                raise Bad("Admin account ka naam nahi badal sakta." if is_admin(old) else "Ye naam istemal nahi ho sakta.")
                         c.execute("update users set name=?, target=?, tax=? where id=?", (name, target, tax, uid))
+                        if PUBLIC and "email" in b:
+                            c.execute("update users set email=? where id=?", (email, uid))
                         if b.get("removePin") and not PUBLIC:
                             c.execute("update users set pin=null where id=?", (uid,))
                         elif b.get("pin"):
                             c.execute("update users set pin=? where id=?", (check_pin(b["pin"]), uid))
                             c.execute("delete from sessions where user_id=? and token<>?", (uid, digest(self.token())))
-                except sqlite3.IntegrityError:
-                    raise Bad("Is naam ka user pehle se hai.")
+                except sqlite3.IntegrityError as e:
+                    raise taken(e)
                 return self.send(200, {})
         if method == "DELETE":
             uid = self.uid()
@@ -477,6 +565,8 @@ class Request:
                     forget_client(c, uid)
                     return self.send(200, {})
                 if path == "/api/user":
+                    if is_admin(c.execute("select name from users where id=?", (uid,)).fetchone()[0]):
+                        raise Bad("Admin account delete nahi ho sakta.")
                     for table in ("trades", "div_fix", "sessions"):
                         c.execute(f"delete from {table} where user_id=?", (uid,))
                     c.execute("delete from users where id=?", (uid,))

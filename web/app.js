@@ -31,26 +31,27 @@ async function api(path, body, method = 'POST') {
   try {
     r = await (window.LOCAL || window).fetch(path, body === undefined && method === 'POST' ? {} : { method, headers: { 'X-App': 'psx' }, body: raw ? body : JSON.stringify(body || {}) });
     j = await r.json();
-  } catch (e) { throw window.LOCAL ? e : Error('App se rabta nahi hua. start.bat wali window khuli honi chahiye.'); }
-  if (r.status === 401 && S.data) { S.data = null; if (dlg.open) dlg.close(); start(); }
+  } catch (e) { throw window.LOCAL ? e : Error('App se rabta nahi hua. ' + (S.public ? 'Internet check karein.' : 'start.bat wali window khuli honi chahiye.')); }
+  if (r.status === 401 && S.data) { S.data = S.as = null; if (dlg.open) dlg.close(); start(); }
   if (!r.ok) throw Error(j.error || 'Masla aa gaya');
   return j;
 }
 let tt;
 function toast(m) { $('#toast').textContent = m; clearTimeout(tt); tt = setTimeout(() => $('#toast').textContent = '', 4500); }
-async function load() { const d = await api('/api/portfolio'); if (window.LOCAL) await LOCAL.logos(d.logos); S.data = d; render(); }
+async function load() { const as = S.as, d = await (as ? api('/api/admin/portfolio/' + as) : api('/api/portfolio')); if (S.as !== as) return; if (window.LOCAL) await LOCAL.logos(d.logos); S.data = d; if (!as) S.me = d.user.id; render(); }
 async function refresh(force) {
   if (S.busy || !S.data) return;
-  const id = S.data.user.id;
+  const id = S.data.user.id, user = S.as || undefined;
   S.busy = true; busy();
   try {
-    const r = await api('/api/refresh', { force });
+    const r = await api('/api/refresh', { force, user });
     if (S.data?.user.id !== id) return;
     await load();
-    api('/api/extras', {}).then(x => x.logos && S.data?.user.id === id && load()).catch(() => { });
+    api('/api/extras', { user }).then(x => x.logos && S.data?.user.id === id && load()).catch(() => { });
     if (r.errors.length) toast('Kuch prices nahi mili: ' + r.errors.join(', '));
     else if (force) toast(r.updated ? 'Prices update ho gayin' : 'Prices pehle se taza hain');
   } catch (e) { toast(e.message); } finally { S.busy = false; busy(); }
+  if (S.data && S.data.user.id !== id) refresh(false); // another portfolio was opened meanwhile
 }
 function busy() { const b = $('[data-a=refresh]'); if (b) { b.disabled = S.busy; b.textContent = S.busy ? 'Update ho rahi hain…' : 'Prices update'; } }
 
@@ -112,17 +113,19 @@ function barChart(el, months, target) {
 // ---------- start screen ----------
 const backupLinks = (save = true) => window.LOCAL ? `<p class="sm mute">Record sirf isi browser mein hai. ${save ? '<button class="link" data-a="backup">Backup download</button>' : ''}<button class="link" data-a="restore">Backup wapas layein</button></p>` : '';
 async function start() {
-  const r = await api('/api/users'); S.users = r.users; S.public = r.public;
+  const r = await api('/api/users'); S.users = r.users; S.public = r.public; S.hasAdmin = r.admin;
   if (r.current) return enter();
-  if (r.public) return app.innerHTML = `<main class="start"><div class="card"><h1>PSX Portfolio</h1><p class="mute">Apne account se login karein.</p><form class="f" data-f="login"><label>Naam<input name="name" required autocomplete="username"></label><label>Password<input name="pin" type="password" required autocomplete="current-password"></label><p class="err" role="alert"></p><div class="acts"><button type="button" class="btn" data-a="newUser">Naya account</button><button class="btn main">Login</button></div></form></div></main>`;
+  if (r.public) return app.innerHTML = `<main class="start"><div class="card"><h1>PSX Portfolio</h1><p class="mute">Apne account se login karein.</p><form class="f" data-f="login"><label>Naam ya email<input name="name" required autocomplete="username"></label><label>Password<input name="pin" type="password" required autocomplete="current-password"></label><p class="err" role="alert"></p><div class="acts"><button type="button" class="btn" data-a="newUser">Naya account</button><button class="btn main">Login</button></div></form></div></main>`;
   app.innerHTML = `<main class="start"><div class="card"><h1>PSX Portfolio</h1>${S.users.length ? `<p class="mute">Kis ka portfolio kholna hai?</p><div class="users">${S.users.map(u =>
     `<button class="btn" data-a="login" data-id="${u.id}"><span>${esc(u.name)}</span><span class="mute sm">${u.pin ? 'PIN' : ''}</span></button>`).join('')}</div><button class="btn" data-a="newUser">Naya user banayein</button>`
     : `<p class="mute">Apna user banayein, phir AKD ki PDFs upload karein.</p>${userForm()}`}${backupLinks(S.users.length > 0)}</div></main>`;
 }
 const pinField = label => S.public ? `<label>${label === 'new' ? 'Naya password (badalna ho to)' : 'Password (kam az kam 10 characters)'}<input name="pin" type="password" minlength="10" ${label === 'new' ? '' : 'required'} autocomplete="new-password"></label>`
   : `<label>${label === 'new' ? 'Naya PIN' : 'PIN'} (marzi ho to)<input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" title="4 se 8 digits" autocomplete="new-password"></label>`;
-const userForm = () => `<form class="f" data-f="user"><label>Naam<input name="name" required maxlength="40" autocomplete="username"></label>${pinField()}${S.public ? '<label>Invite code<input name="invite" required autocomplete="off"></label>' : ''}<p class="err" role="alert"></p><div class="acts">${S.public || S.users.length ? '<button type="button" class="btn" data-a="close">Cancel</button>' : ''}<button class="btn main">User banayein</button></div></form>`;
-async function enter() { S.open = null; S.tab = 'stocks'; await load(); refresh(false); }
+const emailField = (v = '') => S.public ? `<label>Email (marzi ho to, login ke liye)<input name="email" type="email" maxlength="120" value="${esc(v)}" autocomplete="email"></label>` : '';
+const adminNote = () => S.hasAdmin ? '<p class="sm mute">Is site ka admin aap ka portfolio dekh sakta hai.</p>' : '';
+const userForm = () => `<form class="f" data-f="user"><label>Naam<input name="name" required maxlength="40" autocomplete="username"></label>${emailField()}${pinField()}${S.public ? '<label>Invite code<input name="invite" required autocomplete="off"></label>' : ''}${adminNote()}<p class="err" role="alert"></p><div class="acts">${S.public || S.users.length ? '<button type="button" class="btn" data-a="close">Cancel</button>' : ''}<button class="btn main">User banayein</button></div></form>`;
+async function enter() { S.open = S.as = null; S.tab = 'stocks'; await load(); refresh(false); }
 function show(html) { dlg.innerHTML = html; if (!dlg.open) dlg.showModal(); }
 
 // ---------- dashboard ----------
@@ -135,10 +138,11 @@ function shown() {
 function render() {
   const d = shown(), t = d.totals, has = d.trades.length, asof = d.holdings.find(h => h.asof)?.asof;
   const keep = scrollY;
-  app.innerHTML = `<div class="wrap"><header class="top"><h1 class="brand">PSX Portfolio</h1>
+  app.innerHTML = `<div class="wrap ${S.as ? 'ro' : ''}"><header class="top"><h1 class="brand">PSX Portfolio</h1>
     <button class="btn main" data-a="pdf">AKD PDF upload</button><button class="btn" data-a="add">Trade likhein</button>
-    <button class="btn who" data-a="user">${esc(d.user.name)}</button><button class="btn" data-a="theme" aria-label="Light ya dark theme badlein">${document.documentElement.dataset.theme === 'dark' ? '☀' : '☾'}</button></header>
-  ${!has ? `<section class="card empty"><h2>Pehli PDF upload karein</h2><p class="mute">AKD ki Trade Confirmation PDFs chunein ya yahan drag karein. Sab ek saath bhi ho sakti hain.</p><button class="btn main" data-a="pdf">PDFs chunein</button></section>` : `
+    ${S.as || d.user.admin ? '<button class="btn" data-a="users">Users</button>' : ''}<button class="btn who" data-a="user">${esc(d.user.name)}</button><button class="btn" data-a="theme" aria-label="Light ya dark theme badlein">${document.documentElement.dataset.theme === 'dark' ? '☀' : '☾'}</button></header>
+  ${S.as ? `<div class="note as"><span><b>${esc(d.user.name)}</b> ka portfolio, sirf dekhne ke liye</span><button class="btn" data-a="mine">Apna portfolio</button></div>` : ''}
+  ${!has ? S.as ? '<section class="card empty"><h2>Abhi koi trade nahi</h2><p class="mute">Is user ne abhi koi PDF upload nahi ki.</p></section>' : `<section class="card empty"><h2>Pehli PDF upload karein</h2><p class="mute">AKD ki Trade Confirmation PDFs chunein ya yahan drag karein. Sab ek saath bhi ho sakti hain.</p><button class="btn main" data-a="pdf">PDFs chunein</button></section>` : `
   <section class="hero"><div><p class="mute">Kul ${t.net < 0 ? 'nuqsan' : 'profit'}</p><p class="big num ${cls(t.net)}">${sign(t.net)}</p>
     <p class="mute sm">${S.div ? 'Charges aur dividend shamil hain' : 'Charges shamil hain, dividend shamil nahi'}</p>
     <dl class="num"><div><dt>Aaj ki value</dt><dd>${rs(t.value)}</dd></div><div><dt>Lagaya hua paisa</dt><dd>${rs(t.cost)}</dd></div>
@@ -254,10 +258,18 @@ const A = {
     if (!u.pin) { await api('/api/login', { id: u.id }); dlg.close(); return enter(); }
     show(`<h2>${esc(u.name)}</h2><form class="f" data-f="login"><input type="hidden" name="id" value="${u.id}"><label>PIN<input name="pin" type="password" inputmode="numeric" required autofocus autocomplete="current-password"></label><p class="err" role="alert"></p><div class="acts"><button type="button" class="btn" data-a="close">Cancel</button><button class="btn main">Kholein</button></div></form>`);
   },
-  logout: async () => { await api('/api/logout', {}); dlg.close(); S.data = null; start(); },
+  users: async () => {
+    const us = await api('/api/admin/users');
+    show(`<h2>Users</h2><p class="mute sm">Naam dabayein to us ka portfolio khulega.</p><ul class="res us">${us.map(u => `<li><button class="link" data-a="see" data-id="${u.id}"><b>${esc(u.name)}</b><span class="sm mute">${u.email ? esc(u.email) + ' · ' : ''}${u.trades ? `${nf(u.trades)} trades · aakhri ${dt(u.last)}` : 'koi trade nahi'}</span></button>${u.id === S.me ? '<span class="sm mute">Aap</span>' : `<button class="link" data-a="newPass" data-id="${u.id}" data-n="${esc(u.name)}">Password badlein</button>`}</li>`).join('')}</ul><div class="acts"><button class="btn" data-a="close">Band karein</button><button class="btn main" data-a="addUser">Naya user</button></div>`);
+  },
+  see: async b => { const id = +b.dataset.id; dlg.close(); await see(id === S.me ? null : id); },
+  mine: () => see(null),
+  addUser: () => show(`<h2>Naya user</h2><p class="mute sm">Naam aur password us shakhs ko de dein. Wo login karke password badal sakta hai.</p><form class="f" data-f="addUser"><label>Naam<input name="name" required maxlength="40" autocomplete="off"></label>${emailField()}${pinField()}<p class="err" role="alert"></p><div class="acts"><button type="button" class="btn" data-a="users">Wapas</button><button class="btn main">User banayein</button></div></form>`),
+  newPass: b => show(`<h2>${esc(b.dataset.n)} ka password</h2><p class="mute sm">Ye user har device se logout ho jayega aur naye password se login karega.</p><form class="f" data-f="newPass"><input type="hidden" name="id" value="${b.dataset.id}">${pinField()}<p class="err" role="alert"></p><div class="acts"><button type="button" class="btn" data-a="users">Wapas</button><button class="btn main">Save</button></div></form>`),
+  logout: async () => { await api('/api/logout', {}); dlg.close(); S.data = S.as = null; start(); },
   user: () => {
     const u = S.data.user;
-    show(`<h2>${esc(u.name)}</h2><p class="mute sm">${u.client ? 'AKD account ' + esc(u.client) : 'AKD account pehli PDF se jur jayega'}</p><form class="f" data-f="settings"><label>Naam<input name="name" required maxlength="40" value="${esc(u.name)}"></label><label>Har mahine ka SIP target (Rs)<input name="target" type="number" min="0" step="1" value="${u.target || ''}"></label><label>Dividend par tax %<input name="tax" type="number" min="0" max="100" step="any" required value="${u.tax}"></label>${pinField(u.pin ? 'new' : '')}${u.pin && !S.public ? '<label class="check"><input type="checkbox" name="removePin"> PIN khatam karein</label>' : ''}<p class="err" role="alert"></p><div class="acts"><button type="button" class="link" data-a="delUser" style="margin-right:auto">User delete karein</button><button type="button" class="btn" data-a="logout">${S.public ? 'Logout' : 'User badlein'}</button><button class="btn main">Save</button></div></form>`);
+    show(`<h2>${esc(u.name)}</h2><p class="mute sm">${u.client ? 'AKD account ' + esc(u.client) : 'AKD account pehli PDF se jur jayega'}</p><form class="f" data-f="settings"><label>Naam<input name="name" required maxlength="40" value="${esc(u.name)}" ${u.admin ? 'readonly' : ''}></label>${emailField(u.email || '')}<label>Har mahine ka SIP target (Rs)<input name="target" type="number" min="0" step="1" value="${u.target || ''}"></label><label>Dividend par tax %<input name="tax" type="number" min="0" max="100" step="any" required value="${u.tax}"></label>${pinField(u.pin ? 'new' : '')}${u.pin && !S.public ? '<label class="check"><input type="checkbox" name="removePin"> PIN khatam karein</label>' : ''}${u.admin ? '' : adminNote()}<p class="err" role="alert"></p><div class="acts">${u.admin ? '' : '<button type="button" class="link" data-a="delUser" style="margin-right:auto">User delete karein</button>'}<button type="button" class="btn" data-a="logout">${S.public ? 'Logout' : 'User badlein'}</button><button class="btn main">Save</button></div></form>`);
   },
   delUser: () => ask('User delete karein?', `<b>${esc(S.data.user.name)}</b> ki ${S.data.trades.length} trades hamesha ke liye khatam ho jayengi.`, 'Delete karein', async () => { await api('/api/user', {}, 'DELETE'); S.data = null; start(); }),
   delTrade: b => ask('Trade hatayein?', 'Ye trade record se khatam ho jayegi.', 'Hatayein', async () => { await api('/api/trades/' + b.dataset.id, {}, 'DELETE'); await load(); }),
@@ -272,14 +284,19 @@ const A = {
     show(`<h2>Trade likhein</h2><form class="f" data-f="trade"><div class="two"><label>Buy ya Sell<select name="side"><option value="BUY">Buy</option><option value="SELL">Sell</option></select></label><label>Date<input name="date" type="date" required max="${today()}" value="${today()}"></label></div><label>Stock<input name="symbol" list="cos" required autocomplete="off" placeholder="FFC" style="text-transform:uppercase"></label><datalist id="cos">${S.companies.map(([s, n]) => `<option value="${esc(s)}">${esc(n)}</option>`).join('')}</datalist><div class="two"><label>Shares<input name="qty" type="number" min="1" step="1" required></label><label>Rate (Rs)<input name="rate" type="number" min="0" step="any" required></label></div><label>Charges (commission, tax, CDC)<input name="charges" type="number" min="0" step="any" placeholder="0"></label><p class="sm mute">Bonus shares ke liye Buy chunein aur rate 0 rakhein.</p><p class="err" role="alert"></p><div class="acts"><button type="button" class="btn" data-a="close">Cancel</button><button class="btn main">Save</button></div></form>`);
   },
 };
+// Looking at someone else's portfolio: these would change one's own record, so they are off.
+const OWN = ['pdf', 'add', 'user', 'logo', 'addDiv', 'fixDiv', 'delTrade', 'delMemo', 'delUser'];
+async function see(id) { S.as = id; S.open = null; S.tab = 'stocks'; await load(); scrollTo(0, 0); refresh(false); }
 const F = {
+  addUser: async v => { await api('/api/admin/users', v); await A.users(); toast(v.name + ' ka account ban gaya'); },
+  newPass: async v => { await api('/api/admin/password', { id: +v.id, pin: v.pin }); await A.users(); toast('Password badal gaya'); },
   user: async v => { await api('/api/users', v); if (dlg.open) dlg.close(); await enter(); },
   login: async v => { await api('/api/login', { id: +v.id, name: v.name, pin: v.pin }); if (dlg.open) dlg.close(); await enter(); },
   settings: async v => { await api('/api/settings', { ...v, removePin: !!v.removePin }); await load(); dlg.close(); toast('Save ho gaya'); },
   div: async v => { await api('/api/dividend', v); await load(); dlg.close(); toast('Save ho gaya'); },
   trade: async v => { await api('/api/trades', v); await load(); dlg.close(); toast('Trade save ho gayi'); refresh(false); },
 };
-document.addEventListener('click', async e => { const b = e.target.closest('[data-a]'); if (b) try { await A[b.dataset.a](b); } catch (x) { toast(x.message); } });
+document.addEventListener('click', async e => { const b = e.target.closest('[data-a]'); if (b && !(S.as && OWN.includes(b.dataset.a))) try { await A[b.dataset.a](b); } catch (x) { toast(x.message); } });
 document.addEventListener('submit', async e => {
   e.preventDefault(); const f = e.target, btn = $('.main', f), err = $('.err', f); btn.disabled = true; err.textContent = '';
   try { await F[f.dataset.f](Object.fromEntries(new FormData(f))); } catch (x) { err.textContent = x.message; } finally { btn.disabled = false; }
@@ -293,7 +310,7 @@ $('#backupFile').onchange = e => {
   ask('Backup wapas layein?', 'Is browser ka mojooda record hat jayega aur us ki jagah backup file ka record aa jayega.', 'Wapas layein', async () => { const n = await LOCAL.restore(f); S.data = null; await start(); toast(n + ' trades wapas aa gayin'); });
 };
 let depth = 0;
-const files = e => S.data && e.dataTransfer?.types.includes('Files');
+const files = e => S.data && !S.as && e.dataTransfer?.types.includes('Files');
 addEventListener('dragenter', e => { if (files(e)) { depth++; $('#drop').hidden = false; } });
 addEventListener('dragleave', e => { if (files(e) && --depth <= 0) { depth = 0; $('#drop').hidden = true; } });
 addEventListener('dragover', e => e.preventDefault());

@@ -19,12 +19,12 @@ def call(method, path, body=None, cookie="", ip="9.9.9.9", xapp="psx", size=None
 
 class Public(unittest.TestCase):
     def setUp(self):
-        self.old = app.PUBLIC, app.INVITE, app.DATA
+        self.old = app.PUBLIC, app.INVITE, app.DATA, app.ADMIN
         app.PUBLIC, app.INVITE, app.DATA = True, "secret-code", Path(tempfile.mkdtemp())
         app.READY.clear()
 
     def tearDown(self):
-        app.PUBLIC, app.INVITE, app.DATA = self.old
+        app.PUBLIC, app.INVITE, app.DATA, app.ADMIN = self.old
 
     def join(self, name, ip="9.9.9.9"):
         code, head, _ = call("POST", "/api/users", dict(name=name, pin="long password 1", invite="secret-code"), ip=ip)
@@ -73,6 +73,59 @@ class Public(unittest.TestCase):
         call("DELETE", f"/api/trades/{tid}", cookie=b)
         self.assertEqual(len(json.loads(call("GET", "/api/portfolio", cookie=a)[2])["trades"]), 1)
         self.assertEqual(json.loads(call("GET", "/api/portfolio", cookie=b)[2])["trades"], [])
+
+    def test_admin(self):
+        boss, ali = self.join("Boss"), self.join("Ali")
+        code = lambda *a: call(*a)[0]
+        get = lambda p, c: json.loads(call("GET", p, cookie=c)[2])
+        me = lambda c: get("/api/portfolio", c)["user"]
+        aid, bid = me(ali)["id"], me(boss)["id"]
+        routes = (("GET", "/api/admin/users", None), ("GET", f"/api/admin/portfolio/{bid}", None), ("POST", "/api/admin/users", dict(name="Z", pin="long password 1")),
+                  ("POST", "/api/admin/password", dict(id=bid, pin="long password 2")), ("POST", "/api/refresh", dict(user=bid)), ("POST", "/api/extras", dict(user=bid)))
+        for m, p, b in routes:
+            self.assertEqual((code(m, p, b, boss), code(m, p, b, ali), code(m, p, b)), (403, 403, 401), p)  # nobody is admin yet
+        app.ADMIN = "boss"
+        self.assertTrue(me(boss)["admin"]); self.assertFalse(me(ali)["admin"])
+        for m, p, b in routes:
+            self.assertEqual(code(m, p, b, ali), 403, p)
+        call("POST", "/api/trades", dict(date="2026-05-05", symbol="FFC", side="BUY", qty=5, rate=100), ali)
+        self.assertEqual([(u["name"], u["trades"]) for u in get("/api/admin/users", boss)], [("Ali", 1), ("Boss", 0)])
+        self.assertNotIn(b'"pin": "', call("GET", "/api/admin/users", cookie=boss)[2])
+        self.assertEqual(get(f"/api/admin/portfolio/{aid}", boss)["trades"][0]["symbol"], "FFC")
+        self.assertEqual(code("GET", "/api/admin/portfolio/999", None, boss), 404)
+        # made by the admin, who stays logged in; login by email
+        r = call("POST", "/api/admin/users", dict(name="Sara", email="Sara@Example.com", pin="long password 1"), boss)
+        self.assertEqual((r[0], "Set-Cookie" in r[1]), (200, False))
+        self.assertEqual(code("POST", "/api/login", dict(name="sara@example.COM", pin="long password 1")), 200)
+        self.assertIn(b"email", call("POST", "/api/admin/users", dict(name="S2", email="sara@example.com", pin="long password 1"), boss)[2])
+        for bad in (dict(name="a@b.co"), dict(name="S3", email="nope"), dict(name="S4", pin="short")):
+            self.assertEqual(code("POST", "/api/admin/users", dict(dict(pin="long password 1"), **bad), boss), 400)
+        # new password ends the old sessions
+        self.assertEqual(code("POST", "/api/admin/password", dict(id=aid, pin="long password 9"), boss), 200)
+        self.assertEqual(code("GET", "/api/portfolio", None, ali), 401)
+        ali = call("POST", "/api/login", dict(name="Ali", pin="long password 9"))[1]["Set-Cookie"].split(";")[0]
+        # the admin's name cannot be taken, changed or deleted
+        self.assertEqual(code("POST", "/api/settings", dict(name="BOSS", tax=15), ali), 400)
+        self.assertEqual(code("POST", "/api/settings", dict(name="Other", tax=15), boss), 400)
+        self.assertEqual(code("DELETE", "/api/user", {}, boss), 400)
+        self.assertEqual(code("POST", "/api/settings", dict(name="Boss", tax=15, email="boss@example.com"), boss), 200)
+        self.assertEqual(me(boss)["email"], "boss@example.com")
+        app.ADMIN = "Chief"
+        self.assertEqual(code("POST", "/api/users", dict(name="chief", pin="long password 1", invite="secret-code")), 400)
+
+    def test_name_and_email_share_one_limit(self):
+        c = self.join("Ali")
+        call("POST", "/api/settings", dict(name="Ali", tax=15, email="ali@example.com"), c)
+        codes = [call("POST", "/api/login", dict(name=n, pin="x"))[0] for n in ("Ali", "ali@example.com") * 3]
+        self.assertEqual(codes, [403] * 5 + [429])
+
+    def test_database_from_before_emails(self):
+        with app.Db() as c:
+            c.execute("create table users(id integer primary key, name text not null unique collate nocase, pin text, client text, target real not null default 0, tax real not null default 15)")
+            c.execute("insert into users(name,pin) values(?,?)", ("Old", app.pin_hash("long password 1")))
+        for _ in range(2):
+            app.READY.clear()
+            self.assertEqual(call("POST", "/api/login", dict(name="old", pin="long password 1"))[0], 200)
 
     def test_closed_without_login(self):
         for m, p in (("GET", "/api/portfolio"), ("GET", "/api/companies"), ("POST", "/api/upload"), ("POST", "/api/refresh"),

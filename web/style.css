@@ -47,9 +47,13 @@ td .link{padding:0 4px}
 .check{display:flex!important;align-items:center;gap:8px!important}.check input{width:auto;min-height:0}
 dialog{border:0;border-radius:18px;background:var(--card);color:var(--ink);padding:26px;width:min(500px,calc(100vw - 24px));max-height:90vh;overflow:auto}dialog::backdrop{background:#08111aa8}
 .res{list-style:none;margin:16px 0;padding:0}.res li{padding:10px 0;border-top:1px solid var(--line)}
+.ro :is([data-a=pdf],[data-a=add],[data-a=user],[data-a=logo],[data-a=addDiv],[data-a=fixDiv],[data-a=delTrade],[data-a=delMemo]){display:none}
+.note.as{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 14px}
+.us li{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0}.us [data-a=see]{display:grid;text-align:left;text-decoration:none;color:var(--ink);flex:1;min-width:0;overflow-wrap:anywhere;font-size:1rem}.us [data-a=see]:hover b{text-decoration:underline}
 #drop{position:fixed;inset:0;background:#0e2233e8;color:#fff;display:grid;place-items:center;font-size:1.5rem;font-weight:650;z-index:20}
 #toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--page);padding:11px 18px;border-radius:11px;font-weight:600;z-index:30;max-width:92vw}#toast:empty{display:none}
 footer{padding:8px 0 36px}
 @media(max-width:900px){.hero{grid-template-columns:1fr;gap:26px}.row{grid-template-columns:1fr auto;gap:8px 14px}.row.head,.row .hide,.row .chev{display:none}.row .r.pl{grid-column:2;grid-row:1}.row .val{grid-column:2}.row .qty{text-align:left;grid-column:1;grid-row:2}}
 @media(max-width:560px){.wrap{padding:0 12px}.hero{padding:22px 18px;border-radius:16px}.row,.open,.pad{padding-left:14px;padding-right:14px}.brand{width:100%}.top .btn{flex:1;padding:8px 10px}.co{gap:10px}.tabs [role=tab]{padding:8px 10px}.tabs .sort{margin:0;width:100%}.tabs select{flex:1}.sort label{flex:1 1 100%}.row .co small{max-width:36vw}.lots .m{display:none}.lots th,.lots td{padding-left:3px;padding-right:3px;font-size:.78rem;letter-spacing:-.01em}.lots .pill{padding:2px 5px;font-size:.76rem}.lots th{white-space:normal}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+@media(max-width:560px){.top:has([data-a=users]) .who{flex:1 0 50%;max-width:none}}
