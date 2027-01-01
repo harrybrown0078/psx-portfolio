@@ -1,10 +1,10 @@
 """The internet version, called the way a web host calls it."""
-import io, json, os, sqlite3, sys, tempfile, threading, unittest
+import io, json, os, sqlite3, sys, tempfile, threading, time, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 os.environ.setdefault("PSX_DATA", tempfile.mkdtemp())
-import app, store
+import app, market, store
 
 
 def call(method, path, body=None, cookie="", ip="9.9.9.9", xapp="psx", size=None):
@@ -53,6 +53,18 @@ class Public(unittest.TestCase):
         self.assertEqual(call("POST", "/api/login", dict(name="Ali", pin="long password 1"))[0], 429)
         self.assertEqual(call("POST", "/api/login", dict(name="ali", pin="long password 1"), ip="8.8.8.8")[0], 200)
 
+    def test_one_account_from_many_addresses(self):
+        self.join("Ali")
+        codes = [call("POST", "/api/login", dict(name=" ALI", pin="x"), ip=f"1.1.1.{i}")[0] for i in range(31)]
+        self.assertEqual((codes[0], codes[29], codes[30]), (403, 403, 429))
+
+    def test_follows_the_wsgi_rules(self):
+        from wsgiref.util import setup_testing_defaults
+        from wsgiref.validate import validator
+        env = {"QUERY_STRING": ""}; setup_testing_defaults(env)
+        r = validator(app.wsgi)(env, lambda s, h, e=None: self.assertEqual(s, "200 OK"))
+        self.assertIn(b"PSX Portfolio", b"".join(r)); r.close()
+
     def test_users_are_separate(self):
         a, b = self.join("Ali"), self.join("Bina")
         row = dict(date="2026-05-05", symbol="FFC", side="BUY", qty=5, rate=100)
@@ -82,13 +94,14 @@ class Public(unittest.TestCase):
 class FakeTurso(BaseHTTPRequestHandler):
     """Speaks Turso's documented /v2/pipeline format on top of a SQLite file."""
     protocol_version = "HTTP/1.1"
-    streams, count = {}, 0
+    streams, count, delay, calls = {}, 0, 0, 0
 
     def log_message(self, *a): pass
 
     def do_POST(self):
         cls, q = FakeTurso, json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         assert self.path == "/v2/pipeline" and self.headers["Authorization"] == "Bearer tok"
+        time.sleep(cls.delay); cls.calls += 1
         con = cls.streams.pop(q["baton"]) if q["baton"] else sqlite3.connect(cls.file, isolation_level=None, check_same_thread=False, timeout=5)
         out, closed = [], False
         for r in q["requests"]:
@@ -123,9 +136,37 @@ class PublicOnTurso(Public):
 
     def tearDown(self):
         store.URL = store.TOKEN = ""
+        FakeTurso.delay = 0
+        while store.IDLE: store.IDLE.pop()[1].close()
         self.srv.shutdown(); self.srv.server_close()
         self.assertFalse(FakeTurso.streams, "a database connection was left open")
         super().tearDown()
+
+    def test_far_away_database(self):
+        """Render in Singapore, database in Sydney: few round trips, and no transaction near Turso's 5 second limit."""
+        c, real = self.join("Ali"), market.stock
+        for i in range(12):
+            self.assertEqual(call("POST", "/api/trades", dict(date="2026-05-05", symbol=f"S{i}", side="BUY", qty=5, rate=100), c)[0], 200)
+        market.stock = lambda s: dict(price=5.0, change=1.0, pct=1.0, name=s, sector=None, shariah=False, asof="", site=None,
+                                      closes={f"2026-{m:02}-{d:02}": 1.5 for m in range(1, 11) for d in range(1, 26)}, dividends=[["2026-06-01", 2.0]])
+        FakeTurso.delay = .1
+        try:
+            for method, path, most in (("POST", "/api/refresh", 7), ("GET", "/api/portfolio", 2)):
+                FakeTurso.calls, t = 0, time.time()
+                code, _, body = call(method, path, cookie=c)
+                self.assertEqual(code, 200)
+                self.assertLessEqual(FakeTurso.calls, most, path)
+                self.assertLess(time.time() - t, 3, path)
+        finally:
+            market.stock = real
+        v = json.loads(body)
+        self.assertEqual((len(v["holdings"]), len(v["closes"]["S3"]), len(v["dividends"])), (12, 250, 12))
+
+    def test_closed_idle_connection_is_replaced(self):
+        c = self.join("Ali")
+        self.assertTrue(store.IDLE)
+        for _, h in store.IDLE: h.sock.shutdown(2)
+        self.assertEqual(call("GET", "/api/portfolio", cookie=c)[0], 200)
 
     def test_pdfs_bulk_rows_and_undo(self):
         c = self.join("Ali")

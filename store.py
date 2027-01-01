@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 URL = os.environ.get("TURSO_DATABASE_URL", "").strip()
 TOKEN = os.environ.get("TURSO_AUTH_TOKEN", "").strip()
 ROWS_PER_INSERT = 200
+IDLE = []  # open connections kept for the next use: (base address, connection)
 
 
 class Row(tuple):
@@ -52,8 +53,14 @@ class Result:
 class Remote:
     """One Turso transaction. It starts with the first statement and must be ended with finish()."""
     def __init__(self):
-        self.baton, self.begun, self.http = None, False, None
-        self.connect(URL)
+        self.baton, self.begun, self.http, self.base = None, False, None, None
+        try:
+            self.base, self.http = IDLE.pop()
+        except IndexError:
+            pass
+        if self.base != URL:
+            self.connect(URL)
+        self.path = urlsplit(URL).path.rstrip("/") + "/v2/pipeline"
 
     def connect(self, url):
         u = urlsplit(url.replace("libsql://", "https://", 1))
@@ -62,13 +69,23 @@ class Remote:
             raise RuntimeError("TURSO_DATABASE_URL must start with libsql:// or https://")
         if self.http:
             self.http.close()
+        self.base = url
         kind = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
         self.http, self.path = kind(u.hostname, u.port, timeout=20), u.path.rstrip("/") + "/v2/pipeline"
 
     def send(self, requests):
         body = json.dumps(dict(baton=self.baton, requests=requests))
-        self.http.request("POST", self.path, body, {"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"})
-        r = self.http.getresponse()
+        head = {"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"}
+        try:
+            self.http.request("POST", self.path, body, head)
+            r = self.http.getresponse()
+        except (ConnectionError, http.client.HTTPException):
+            # A kept connection may have been closed meanwhile. Only a first request is repeated: nothing of it was committed.
+            if self.baton:
+                raise
+            self.connect(URL)
+            self.http.request("POST", self.path, body, head)
+            r = self.http.getresponse()
         text = r.read()
         if r.status != 200:
             self.baton, self.begun = None, False
@@ -101,12 +118,11 @@ class Remote:
 
     def executemany(self, sql, rows):
         """Rows are joined into multi-row inserts, so thousands of prices need only a few round trips."""
-        rows = [list(r) for r in rows]
-        if not rows:
-            return
-        head, group = re.fullmatch(r"(.*values)\s*(\([?,]+\))", sql, re.S).groups()
-        self.run([self.stmt(head + ",".join([group] * len(part)), [v for r in part for v in r])
-                  for part in (rows[i:i + ROWS_PER_INSERT] for i in range(0, len(rows), ROWS_PER_INSERT))])
+        self.batch(inserts(sql, rows))
+
+    def batch(self, statements):
+        """Several (sql, args) in one round trip."""
+        return [Result(r) for r in self.run([self.stmt(*s) for s in statements])] if statements else []
 
     def executescript(self, sql):
         self.send([{"type": "sequence", "sql": sql}, {"type": "close"}])
@@ -118,8 +134,42 @@ class Remote:
         except Exception:
             if ok:
                 raise
-        finally:
             self.http.close()
+        else:
+            if self.base == URL and len(IDLE) < 8:
+                IDLE.append((self.base, self.http))
+            else:
+                self.http.close()
+
+
+def inserts(sql, rows):
+    """One single-row insert statement and many rows -> a few multi-row statements."""
+    rows = [list(r) for r in rows]
+    head, group = re.fullmatch(r"(.*values)\s*(\([?,]+\))", sql, re.S).groups()
+    return [(head + ",".join([group] * len(part)), [v for r in part for v in r])
+            for part in (rows[i:i + ROWS_PER_INSERT] for i in range(0, len(rows), ROWS_PER_INSERT))]
+
+
+def batch(con, statements):
+    return con.batch(statements) if URL else [con.execute(*s) for s in statements]
+
+
+def read(statements):
+    """Reads only, as one snapshot. Online this is a single round trip."""
+    if not URL:
+        with Db() as con:
+            con.execute("begin")
+            return [con.execute(*s).fetchall() for s in statements]
+    r, ok = Remote(), False
+    try:
+        out = r.send([r.stmt("begin"), *(r.stmt(*s) for s in statements), r.stmt("commit"), {"type": "close"}])
+        ok = True
+    finally:
+        if ok:
+            r.finish(True)
+        else:
+            r.http.close()
+    return [Result(x).rows for x in out[1:-2]]
 
 
 class Db:

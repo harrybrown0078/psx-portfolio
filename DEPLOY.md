@@ -1,29 +1,27 @@
-# Muft public link: GitHub + Vercel + Turso
+# Muft public link: GitHub + Render + Turso
 
-GitHub par code, Turso par database, Vercel par app. Domain ki zaroorat nahi, link `kuch-naam.vercel.app` hoga.
+GitHub par code, Render par app, Turso par database. Link `naam.onrender.com` hota hai.
 
-## 1. Database (Turso)
-1. https://app.turso.tech par GitHub se sign up karein. Free plan kaafi hai.
-2. Naya database banayein, naam `psx-portfolio`.
-3. Do cheezein copy karein: database ka **URL** (`libsql://...`) aur us ka **auth token** (read & write).
+**Render > New > Web Service** mein:
 
-Token password jaisa hai: kisi ko na bhejein, GitHub par na daalein.
+| Field | Value |
+|---|---|
+| Language | Python 3 |
+| Branch | `main` |
+| Region | Singapore |
+| Root Directory | khali |
+| Build Command | `pip install -r requirements.txt` |
+| Start Command | `gunicorn wsgi:application --bind 0.0.0.0:$PORT --workers 1 --threads 8 --timeout 120` |
+| Instance Type | Free |
 
-## 2. App (Vercel)
-1. https://vercel.com > Add New > Project > GitHub se `psx-portfolio` Import karein.
-2. Environment Variables mein ye teen daalein:
+**Environment Variables:**
 
 | Name | Value |
 |---|---|
-| `TURSO_DATABASE_URL` | Turso ka URL |
-| `TURSO_AUTH_TOKEN` | Turso ka token |
+| `TURSO_DATABASE_URL` | Turso ka `libsql://...` address |
+| `TURSO_AUTH_TOKEN` | Turso ka token (Read & Write, kabhi expire na ho) |
 | `PSX_INVITE` | apna khufia code, kam az kam 12 characters |
 
-3. Deploy dabayein. Baad mein koi value badlein to Redeploy zaroori hai.
+Token aur invite code GitHub par kabhi na daalein. Naye account band karne hon to `PSX_INVITE` hata dein.
 
-`vercel.json` mein `syd1` (Sydney) is liye hai ke Turso database bhi Sydney (`aws-ap-southeast-2`) mein hai. Dono ek jagah hon to app tez chalti hai.
-
-## 3. Istemal
-"Naya account" se invite code ke saath account banayein aur AKD PDFs upload karein. Kisi aur ko account dena ho to usay invite code dein. Naye account band karne hon to `PSX_INVITE` hata kar Redeploy karein.
-
-GitHub par naya code push hote hi Vercel khud update kar deta hai. Record Turso mein rehta hai, us par asar nahi hota.
+Muft plan: 15 minute koi na khole to app so jati hai, agli dafa khulne mein taqreeban 1 minute lagta hai. Record Turso mein mehfooz rehta hai.

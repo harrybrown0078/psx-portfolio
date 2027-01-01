@@ -130,9 +130,8 @@ def new_session(uid):
 def session_user(token):
     if not token:
         return None
-    with Db() as c:
-        r = c.execute("select user_id from sessions where token=? and expires>?", (digest(token), time.time())).fetchone()
-    return r[0] if r else None
+    r = store.read([("select user_id from sessions where token=? and expires>?", (digest(token), time.time()))])[0]
+    return r[0][0] if r else None
 
 
 def login(b, ip):
@@ -144,14 +143,16 @@ def login(b, ip):
     if not PUBLIC and not u:
         raise Bad("User nahi mila.", 404)
     if PUBLIC or u["pin"]:
-        who = f"login:{ip}:{u['id'] if u else ''}"
+        name = digest(str(b.get("name") or (u["id"] if u else "")).strip().lower())[:16]
+        who, anyone = f"login:{ip}:{name}", "name:" + name
         limited(who)
+        limited(anyone, 30)  # many addresses guessing at one account
         limited("ip:" + ip, 30)
         stored = u["pin"] if u and u["pin"] else pin_hash("x")
         ok = hmac.compare_digest(stored, pin_hash(pin, stored.split(":")[0]))
         if not (ok and u and u["pin"]):
-            failed(who)
-            failed("ip:" + ip)
+            for key in (who, anyone, "ip:" + ip):
+                failed(key)
             raise Bad("Naam ya password ghalat hai." if PUBLIC else "PIN ghalat hai.", 403)
         with Db() as c:
             c.execute("delete from fails where key=?", (who,))
@@ -161,10 +162,12 @@ def login(b, ip):
 def signup(b, ip):
     if PUBLIC:
         limited("invite:" + ip)
+        limited("invite:all", 50)
         if not INVITE:
             raise Bad("Naye account band hain. PSX_INVITE set karein.", 403)
         if not hmac.compare_digest(str(b.get("invite") or "").strip().encode(), INVITE.encode()):
             failed("invite:" + ip)
+            failed("invite:all")
             raise Bad("Invite code ghalat hai.", 403)
     name, pin = check_name(b.get("name")), check_pin(b.get("pin"))
     try:
@@ -253,16 +256,19 @@ def refresh(uid, force):
 
         with ThreadPoolExecutor(4) as pool:
             got = [r for r in pool.map(one, due) if r[1]]
-        with Db() as c:
-            for s, q in got:
-                old = dict(c.execute("select day, close from closes where symbol=?", (s,)).fetchall())
-                c.executemany("insert or replace into closes values(?,?,?)",
-                              [(s, d, v) for d, v in q.pop("closes").items() if old.get(d) != v])
-                paid = q.pop("dividends")
-                if paid:  # the site may correct a date or amount, so its list replaces ours for that period
-                    c.execute("delete from dividends where symbol=? and closure>=?", (s, paid[0][0]))
-                    c.executemany("insert or ignore into dividends values(?,?,?)", [(s, d, p) for d, p in paid])
-                c.execute("insert or replace into quotes values(?,?,?)", (s, json.dumps(q), time.time()))
+        old = {(s, d): v for s, d, v in store.read([("select symbol, day, close from closes where symbol in"
+                                                     " (select symbol from trades where user_id=?)", (uid,))])[0]}
+        work, new = [], []  # sent together: Turso ends a transaction after 5 seconds
+        for s, q in got:
+            new += [(s, d, v) for d, v in q.pop("closes").items() if old.get((s, d)) != v]
+            paid = q.pop("dividends")
+            if paid:  # the site may correct a date or amount, so its list replaces ours for that period
+                work.append(("delete from dividends where symbol=? and closure>=?", (s, paid[0][0])))
+                work += store.inserts("insert or ignore into dividends values(?,?,?)", [(s, d, p) for d, p in paid])
+            work.append(("insert or replace into quotes values(?,?,?)", (s, json.dumps(q), time.time())))
+        if work:
+            with Db() as c:
+                store.batch(c, store.inserts("insert or replace into closes values(?,?,?)", new) + work)
     return dict(updated=len(got), errors=sorted(set(errors)))
 
 
@@ -297,26 +303,27 @@ def load_companies():
 
 
 def view(uid):
-    with Db() as c:
-        u = c.execute("select * from users where id=?", (uid,)).fetchone()
-        trades = user_trades(c, uid)
-        syms = {t["symbol"] for t in trades}
-        quotes, fetched = {}, []
-        for r in c.execute("select * from quotes"):
-            if r["symbol"] in syms:
-                quotes[r["symbol"]] = json.loads(r["body"])
-                fetched.append(r["fetched"])
-        closes = {s: {} for s in syms}
-        for s, d, v in c.execute("select symbol, day, close from closes where symbol in (select symbol from trades where user_id=?) order by day", (uid,)):
-            closes[s][d] = v
-        names = {r[0] for r in c.execute("select symbol from logos where image is not null")}
-        declared = {}
-        for r in c.execute("select * from dividends order by closure"):
-            if r["symbol"] in syms:
-                declared.setdefault(r["symbol"], []).append([r["closure"], r["per"]])
-        for r in c.execute("select symbol, closure from div_fix where user_id=? and per=0", (uid,)):  # typed in by the user
+    mine, me = "(select symbol from trades where user_id=?)", (uid,)
+    users, trades, quote_rows, close_rows, logo_rows, div_rows, fix_rows = store.read([
+        ("select * from users where id=?", me),
+        ("select * from trades where user_id=? order by date, id", me),
+        (f"select * from quotes where symbol in {mine}", me),
+        (f"select symbol, day, close from closes where symbol in {mine} order by day", me),
+        (f"select symbol from logos where image is not null and symbol in {mine}", me),
+        (f"select * from dividends where symbol in {mine} order by closure", me),
+        ("select * from div_fix where user_id=?", me)])
+    u, trades = users[0], [dict(t) for t in trades]
+    syms = {t["symbol"] for t in trades}
+    quotes, fetched = {r["symbol"]: json.loads(r["body"]) for r in quote_rows}, [r["fetched"] for r in quote_rows]
+    closes, declared, names = {s: {} for s in syms}, {}, {r[0] for r in logo_rows}
+    for s, d, v in close_rows:
+        closes[s][d] = v
+    for r in div_rows:
+        declared.setdefault(r["symbol"], []).append([r["closure"], r["per"]])
+    for r in fix_rows:
+        if not r["per"]:  # typed in by the user
             declared.setdefault(r["symbol"], []).append([r["closure"], 0])
-        fixes = {(r["symbol"], r["closure"], r["per"]): r["net"] for r in c.execute("select * from div_fix where user_id=?", (uid,))}
+    fixes = {(r["symbol"], r["closure"], r["per"]): r["net"] for r in fix_rows}
     today = str(date.today())
     calendar = sorted({d for v in closes.values() for d in v})
     divs = portfolio.dividends(trades, declared, calendar, u["tax"], fixes, today)
@@ -513,10 +520,10 @@ class Handler(BaseHTTPRequestHandler):
 
 def wsgi(env, start):
     """Entry point for a web host. HTTPS is required: the login cookie is never sent over plain http."""
-    on_vercel = bool(os.environ.get("VERCEL"))
-    if on_vercel and not (store.URL and store.TOKEN):
+    on_render = bool(os.environ.get("RENDER"))
+    if on_render and not (store.URL and store.TOKEN):
         start("500 Internal Server Error", [("Content-Type", "text/plain; charset=utf-8")])
-        return [b"TURSO_DATABASE_URL aur TURSO_AUTH_TOKEN Vercel ki Environment Variables mein set karein, phir Redeploy karein."]
+        return [b"TURSO_DATABASE_URL aur TURSO_AUTH_TOKEN Render ke Environment page par set karein."]
     if not READY:
         try:
             setup()
@@ -525,8 +532,8 @@ def wsgi(env, start):
             start("500 Internal Server Error", [("Content-Type", "text/plain; charset=utf-8")])
             return [b"Database se rabta nahi hua. TURSO_DATABASE_URL aur TURSO_AUTH_TOKEN check karein."]
         READY.append(1)
-    # Vercel sets this header itself; anywhere else a visitor could fake it.
-    ip = env.get("HTTP_X_REAL_IP" if on_vercel else "REMOTE_ADDR") or ""
+    # Render sits behind Cloudflare, which sets this header. Guessing is also limited per account, whatever the address.
+    ip = (on_render and env.get("HTTP_CF_CONNECTING_IP")) or env.get("REMOTE_ADDR") or ""
     path = env.get("PATH_INFO") or "/"
     try:
         size = int(env.get("CONTENT_LENGTH") or 0)
