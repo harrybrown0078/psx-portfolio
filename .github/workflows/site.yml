@@ -1,0 +1,43 @@
+name: Site aur prices
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "7,37 4-10 * * 1-5"   # PSX ke waqt har 30 minute: sirf prices (UTC; Pakistan = UTC+5)
+    - cron: "23 12 * * 1-5"       # shaam 5:23 PKT: history, dividend, logos bhi
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: pages
+        uses: actions/configure-pages@v5
+      - name: Prices lana
+        env:
+          PREVIOUS: ${{ steps.pages.outputs.base_url }}
+          MODE: ${{ github.event.schedule == '7,37 4-10 * * 1-5' && 'quick' || 'full' }}
+        run: python3 build_site.py "$MODE"
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+      - id: deploy
+        uses: actions/deploy-pages@v4
+      - name: Schedule ko zinda rakhna   # GitHub 60 din baghair commit ke schedule band kar deta hai
+        if: github.event_name == 'schedule'
+        run: |
+          if [ $(( $(date +%s) - $(git log -1 --format=%ct) )) -gt 3456000 ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --allow-empty -m "Schedule chalta rahe" && git push
+          fi

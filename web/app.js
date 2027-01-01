@@ -18,7 +18,7 @@ const mon = m => `${MON[m.slice(5, 7) - 1]} ${m.slice(0, 4)}`;
 const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };
 const HUES = ['#1f5fa8', '#a8481b', '#0b7564', '#7a5a00', '#a03468', '#26702f', '#5a41bd', '#a83238', '#3f5a70', '#7b4a2e'];
 const icon = s => {
-  if (S.data.logos.includes(s)) return `<span class="ic"><img src="/logo/${esc(s)}?${S.logoV || 0}" alt=""></span>`;
+  if (S.data.logos.includes(s)) return `<span class="ic"><img src="${window.LOCAL ? LOCAL.logo(s) : `/logo/${esc(s)}?${S.logoV || 0}`}" alt=""></span>`;
   const h = [...s].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7);
   return `<span class="ic" style="background:${HUES[h % HUES.length]}" aria-hidden="true">${esc(s.slice(0, 5))}</span>`;
 };
@@ -28,16 +28,16 @@ async function api(path, body, method = 'POST') {
   const raw = body instanceof Blob;
   let r, j;
   try {
-    r = await fetch(path, body === undefined && method === 'POST' ? {} : { method, headers: { 'X-App': 'psx' }, body: raw ? body : JSON.stringify(body || {}) });
+    r = await (window.LOCAL || window).fetch(path, body === undefined && method === 'POST' ? {} : { method, headers: { 'X-App': 'psx' }, body: raw ? body : JSON.stringify(body || {}) });
     j = await r.json();
-  } catch { throw Error('App se rabta nahi hua. start.bat wali window khuli honi chahiye.'); }
+  } catch (e) { throw window.LOCAL ? e : Error('App se rabta nahi hua. start.bat wali window khuli honi chahiye.'); }
   if (r.status === 401 && S.data) { S.data = null; if (dlg.open) dlg.close(); start(); }
   if (!r.ok) throw Error(j.error || 'Masla aa gaya');
   return j;
 }
 let tt;
 function toast(m) { $('#toast').textContent = m; clearTimeout(tt); tt = setTimeout(() => $('#toast').textContent = '', 4500); }
-async function load() { S.data = await api('/api/portfolio'); render(); }
+async function load() { const d = await api('/api/portfolio'); if (window.LOCAL) await LOCAL.logos(d.logos); S.data = d; render(); }
 async function refresh(force) {
   if (S.busy || !S.data) return;
   const id = S.data.user.id;
@@ -46,7 +46,7 @@ async function refresh(force) {
     const r = await api('/api/refresh', { force });
     if (S.data?.user.id !== id) return;
     await load();
-    api('/api/extras', {}).then(x => x.logos && S.data?.user.id === id && !dlg.open && load()).catch(() => { });
+    api('/api/extras', {}).then(x => x.logos && S.data?.user.id === id && load()).catch(() => { });
     if (r.errors.length) toast('Kuch prices nahi mili: ' + r.errors.join(', '));
     else if (force) toast(r.updated ? 'Prices update ho gayin' : 'Prices pehle se taza hain');
   } catch (e) { toast(e.message); } finally { S.busy = false; busy(); }
@@ -109,13 +109,14 @@ function barChart(el, months, target) {
 }
 
 // ---------- start screen ----------
+const backupLinks = (save = true) => window.LOCAL ? `<p class="sm mute">Record sirf isi browser mein hai. ${save ? '<button class="link" data-a="backup">Backup download</button>' : ''}<button class="link" data-a="restore">Backup wapas layein</button></p>` : '';
 async function start() {
   const r = await api('/api/users'); S.users = r.users; S.public = r.public;
   if (r.current) return enter();
   if (r.public) return app.innerHTML = `<main class="start"><div class="card"><h1>PSX Portfolio</h1><p class="mute">Apne account se login karein.</p><form class="f" data-f="login"><label>Naam<input name="name" required autocomplete="username"></label><label>Password<input name="pin" type="password" required autocomplete="current-password"></label><p class="err" role="alert"></p><div class="acts"><button type="button" class="btn" data-a="newUser">Naya account</button><button class="btn main">Login</button></div></form></div></main>`;
   app.innerHTML = `<main class="start"><div class="card"><h1>PSX Portfolio</h1>${S.users.length ? `<p class="mute">Kis ka portfolio kholna hai?</p><div class="users">${S.users.map(u =>
     `<button class="btn" data-a="login" data-id="${u.id}"><span>${esc(u.name)}</span><span class="mute sm">${u.pin ? 'PIN' : ''}</span></button>`).join('')}</div><button class="btn" data-a="newUser">Naya user banayein</button>`
-    : `<p class="mute">Apna user banayein, phir AKD ki PDFs upload karein.</p>${userForm()}`}</div></main>`;
+    : `<p class="mute">Apna user banayein, phir AKD ki PDFs upload karein.</p>${userForm()}`}${backupLinks(S.users.length > 0)}</div></main>`;
 }
 const pinField = label => S.public ? `<label>${label === 'new' ? 'Naya password (badalna ho to)' : 'Password (kam az kam 10 characters)'}<input name="pin" type="password" minlength="10" ${label === 'new' ? '' : 'required'} autocomplete="new-password"></label>`
   : `<label>${label === 'new' ? 'Naya PIN' : 'PIN'} (marzi ho to)<input name="pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" title="4 se 8 digits" autocomplete="new-password"></label>`;
@@ -144,7 +145,7 @@ function render() {
   <div class="tabs"><div role="tablist">${[['stocks', 'Stocks'], ['sip', 'Monthly SIP'], ['div', 'Dividend'], ['rec', 'Record']].map(([k, n]) => `<button role="tab" data-a="tab" data-t="${k}" aria-selected="${S.tab === k}">${n}</button>`).join('')}</div>
   ${S.tab === 'stocks' ? `<label class="sort sm mute">Tarteeb <select id="sort">${[['value', 'Value'], ['pl', 'Profit Rs'], ['pct', 'Profit %'], ['symbol', 'Naam']].map(([k, n]) => `<option value="${k}" ${S.sort === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>` : ''}</div>
   <main>${{ stocks, sip, div: divs, rec }[S.tab]()}</main>`}
-  <footer class="sm mute">${has ? `<button class="link" data-a="refresh"></button> ${d.fetched ? `sharespk.com · ${esc(asof || '')} · check: ${new Date(d.fetched * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true })}` : 'Prices abhi nahi aayin'}` : ''}</footer></div>`;
+  <footer class="sm mute">${has ? `<button class="link" data-a="refresh"></button> ${d.fetched ? `sharespk.com · ${esc(asof || '')} · check: ${new Date(d.fetched * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true })}` : 'Prices abhi nahi aayin'}` : ''}${backupLinks()}</footer></div>`;
   busy(); charts(); scrollTo(0, keep);
 }
 function stocks() {
@@ -232,6 +233,8 @@ const A = {
   close: () => dlg.close(),
   pdf: () => $('#pdfs').click(),
   refresh: () => refresh(true),
+  backup: () => LOCAL.backup(),
+  restore: () => $('#backupFile').click(),
   range: b => { S.range = b.dataset.r; render(); $(`[data-r="${S.range}"]`)?.focus(); },
   tab: b => { S.tab = b.dataset.t; render(); $(`[data-t="${S.tab}"]`)?.focus(); },
   open: b => { S.open = S.open === b.dataset.s ? null : b.dataset.s; const s = b.dataset.s; render(); $(`[data-a=open][data-s="${CSS.escape(s)}"]`)?.focus({ preventScroll: true }); },
@@ -276,6 +279,10 @@ document.addEventListener('submit', async e => {
 document.addEventListener('change', e => { if (e.target.id === 'sort') { S.sort = e.target.value; render(); $('#sort').focus(); } });
 $('#pdfs').onchange = e => { const f = [...e.target.files]; e.target.value = ''; uploads(f); };
 $('#logoFile').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (f) try { await api('/api/logo/' + logoSym, f); S.logoV = Date.now(); await load(); } catch (x) { toast(x.message); } };
+$('#backupFile').onchange = e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  ask('Backup wapas layein?', 'Is browser ka mojooda record hat jayega aur us ki jagah backup file ka record aa jayega.', 'Wapas layein', async () => { const n = await LOCAL.restore(f); S.data = null; await start(); toast(n + ' trades wapas aa gayin'); });
+};
 let depth = 0;
 const files = e => S.data && e.dataTransfer?.types.includes('Files');
 addEventListener('dragenter', e => { if (files(e)) { depth++; $('#drop').hidden = false; } });

@@ -1,5 +1,5 @@
 """Prices from the user's own site, sharespk.com. It has no JSON API, so the public pages are read."""
-import html, json, re, urllib.error, urllib.parse, urllib.request
+import html, http.client, json, re, urllib.error, urllib.parse, urllib.request
 from datetime import date, datetime
 
 BASE = "https://sharespk.com"
@@ -12,8 +12,12 @@ class MarketError(Exception):
 
 
 def get(url, limit=5_000_000, timeout=25):
-    with urllib.request.urlopen(urllib.request.Request(url, headers=HEADERS), timeout=timeout) as r:
-        return r.read(limit), r.url
+    url = urllib.parse.quote(url, safe="%/:=&?~#+!$,;'@()*[]")
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=HEADERS), timeout=timeout) as r:
+            return r.read(limit), r.url
+    except http.client.HTTPException as e:
+        raise OSError(repr(e))
 
 
 def clean(s):
@@ -81,6 +85,37 @@ def stock(symbol):
 def parse_list(page):
     return [(s, html.unescape(n)) for s, n in
             re.findall(r'/stocks/([A-Z0-9.\-]+)" class="sym">.*?title="([^"]+)">\s*[^<]*</div>\s*</td>', page, re.S)]
+
+
+def parse_quotes(page):
+    """{symbol: name, price, change, pct, shariah} from one page of the market table."""
+    out, n = {}, lambda s: float(s.replace(",", "").replace("−", "-"))
+    for row in re.findall(r"<tr.*?</tr>", page, re.S):
+        sym = re.search(r'/stocks/([A-Z0-9.\-]+)" class="sym"', row)
+        cells = [clean(c) for c in re.findall(r"<td.*?</td>", row, re.S)]
+        if not sym or len(cells) < 3 or not re.fullmatch(r"[\d,.]+", cells[1]):
+            continue
+        name = re.search(r'truncate[^>]*title="([^"]+)"', row)
+        move = re.fullmatch(r"([+\-−]?[\d,.]+)%\s*([+\-−]?[\d,.]+)", cells[2])
+        out[sym[1]] = dict(name=html.unescape(name[1]) if name else sym[1], price=n(cells[1]), pct=n(move[1]) if move else None,
+                           change=n(move[2]) if move else None, shariah="Shariah compliant" in row)
+    return out
+
+
+def quotes():
+    out, page = {}, 1
+    while page <= 20:
+        new = {s: q for s, q in parse_quotes(get(f"{BASE}/market?page={page}")[0].decode("utf8", "replace")).items() if s not in out}
+        if not new:
+            break
+        out.update(new)
+        page += 1
+    return out
+
+
+def index_symbols(index):
+    page = get(f"{BASE}/indices/{index}")[0].decode("utf8", "replace")
+    return set(re.findall(r'/stocks/([A-Z0-9.\-]+)"', page[page.find("<main"):]))
 
 
 def companies():

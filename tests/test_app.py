@@ -156,5 +156,37 @@ class Market(unittest.TestCase):
         with self.assertRaises(market.MarketError): market.parse_stock("<html>changed</html>", "FFC")
 
 
+    def test_price_table(self):
+        row = lambda s, p, m: f'''<tr><td><a href="https://sharespk.com/stocks/{s}" class="sym">{s}</a><div class="truncate" title="A &amp; B">A</div></td>
+          <td class="num">{p}</td><td><span>{m[0]}%</span><div>{m[1]}</div></td></tr>'''
+        q = market.parse_quotes("<tr><th>x</th></tr>" + row("FFC", "1,575.71", ("-1.11", "-0.21")) + row("NEW", "–", ("", "")))
+        self.assertEqual(q, {"FFC": dict(name="A & B", price=1575.71, pct=-1.11, change=-.21, shariah=False)})
+
+
+class Build(unittest.TestCase):
+    """The GitHub Pages build, without internet."""
+    def test_keeps_old_prices_when_a_source_fails(self):
+        import build_site as b, contextlib, io, json
+        was = b.market.quotes, b.market.stock, b.market.logo, b.wanted, b.OUT, b.PREVIOUS, b.time.sleep
+        tmp, stock = Path(tempfile.mkdtemp()), dict(price=5.0, change=1.0, pct=1.0, name="F", shariah=True, sector="X", asof="Dec 31",
+                                                    site="https://x", closes={"2026-12-31": 5.0}, dividends=[])
+        def fail(*a): raise OSError("down")
+        def refuse(s): raise market.MarketError(s)
+        try:
+            b.time.sleep = lambda s: None
+            b.wanted, b.market.logo = lambda: ["FFC"], lambda u: b"img"
+            b.market.quotes, b.market.stock, b.OUT = lambda: {"ZZ": dict(price=1.0)}, lambda s: dict(stock), tmp / "one"
+            with contextlib.redirect_stdout(io.StringIO()):
+                b.main("full")
+                b.market.quotes, b.market.stock, b.PREVIOUS, b.OUT = fail, refuse, str(tmp / "one"), tmp / "two"
+                b.main("full")
+            one, two = (json.loads((tmp / d / "data/prices.json").read_text("utf8")) for d in ("one", "two"))
+            self.assertEqual(one, two)  # including the time of the last real update
+            self.assertEqual((two["detail"], two["logos"], sorted(two["stocks"])), (["FFC"], ["FFC"], ["FFC", "ZZ"]))
+            self.assertTrue((tmp / "two/data/h/FFC.json").exists() and (tmp / "two/py/app.py").exists())
+            self.assertIn("browser.js", (tmp / "two/index.html").read_text("utf8"))
+        finally:
+            b.market.quotes, b.market.stock, b.market.logo, b.wanted, b.OUT, b.PREVIOUS, b.time.sleep = was
+
 if __name__ == "__main__":
     unittest.main()

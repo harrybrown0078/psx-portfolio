@@ -1,0 +1,2 @@
+# KSE-100 aur KMI-30 ke stocks khud shamil hote hain.
+# In ke ilawa kisi stock ka chart, dividend aur logo chahiye to us ka symbol nayi line mein likhein.
