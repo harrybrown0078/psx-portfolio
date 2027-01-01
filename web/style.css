@@ -49,6 +49,7 @@ dialog{border:0;border-radius:18px;background:var(--card);color:var(--ink);paddi
 .res{list-style:none;margin:16px 0;padding:0}.res li{padding:10px 0;border-top:1px solid var(--line)}
 .ro :is([data-a=pdf],[data-a=add],[data-a=user],[data-a=logo],[data-a=addDiv],[data-a=fixDiv],[data-a=delTrade],[data-a=delMemo]){display:none}
 .note.as{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 14px}
+.us .do{display:flex;flex-wrap:wrap;justify-content:flex-end}.us .link.down{color:var(--down)}
 .us li{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0}.us [data-a=see]{display:grid;text-align:left;text-decoration:none;color:var(--ink);flex:1;min-width:0;overflow-wrap:anywhere;font-size:1rem}.us [data-a=see]:hover b{text-decoration:underline}
 #drop{position:fixed;inset:0;background:#0e2233e8;color:#fff;display:grid;place-items:center;font-size:1.5rem;font-weight:650;z-index:20}
 #toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--page);padding:11px 18px;border-radius:11px;font-weight:600;z-index:30;max-width:92vw}#toast:empty{display:none}

@@ -208,6 +208,14 @@ def create_user(b):
         raise taken(e)
 
 
+def delete_user(c, uid):
+    if is_admin(c.execute("select name from users where id=?", (uid,)).fetchone()[0]):
+        raise Bad("Admin account delete nahi ho sakta.")
+    for table in ("trades", "div_fix", "sessions"):
+        c.execute(f"delete from {table} where user_id=?", (uid,))
+    c.execute("delete from users where id=?", (uid,))
+
+
 def new_name(name):
     if PUBLIC and "@" in name:  # it could be mistaken for somebody's email at login
         raise Bad("Naam mein @ na likhein. Email apne khane mein likhein.")
@@ -449,7 +457,7 @@ class Request:
                 if not PUBLIC:
                     with Db() as c:
                         rows = [dict(r) for r in c.execute("select id, name, pin is not null as pin from users order by id")]
-                return self.send(200, dict(users=rows, public=PUBLIC, admin=bool(PUBLIC and ADMIN), current=session_user(self.token())))
+                return self.send(200, dict(users=rows, public=PUBLIC, current=session_user(self.token())))
             if path == "/api/portfolio":
                 return self.send(200, view(self.uid()))
             if path == "/api/admin/users":
@@ -504,6 +512,12 @@ class Request:
             if path == "/api/admin/users":
                 self.admin()
                 create_user(b)
+                return self.send(200, {})
+            if path == "/api/admin/delete":
+                self.admin()
+                gone = existing(b.get("id"))
+                with Db() as c:
+                    delete_user(c, gone)
                 return self.send(200, {})
             if path == "/api/admin/password":
                 if self.admin() == existing(b.get("id")):
@@ -565,11 +579,7 @@ class Request:
                     forget_client(c, uid)
                     return self.send(200, {})
                 if path == "/api/user":
-                    if is_admin(c.execute("select name from users where id=?", (uid,)).fetchone()[0]):
-                        raise Bad("Admin account delete nahi ho sakta.")
-                    for table in ("trades", "div_fix", "sessions"):
-                        c.execute(f"delete from {table} where user_id=?", (uid,))
-                    c.execute("delete from users where id=?", (uid,))
+                    delete_user(c, uid)
                     return self.send(200, {}, cookie="")
         raise Bad("Nahi mila", 404)
 

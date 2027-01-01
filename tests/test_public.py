@@ -81,7 +81,7 @@ class Public(unittest.TestCase):
         me = lambda c: get("/api/portfolio", c)["user"]
         aid, bid = me(ali)["id"], me(boss)["id"]
         routes = (("GET", "/api/admin/users", None), ("GET", f"/api/admin/portfolio/{bid}", None), ("POST", "/api/admin/users", dict(name="Z", pin="long password 1")),
-                  ("POST", "/api/admin/password", dict(id=bid, pin="long password 2")), ("POST", "/api/refresh", dict(user=bid)), ("POST", "/api/extras", dict(user=bid)))
+                  ("POST", "/api/admin/delete", dict(id=bid)), ("POST", "/api/admin/password", dict(id=bid, pin="long password 2")), ("POST", "/api/refresh", dict(user=bid)), ("POST", "/api/extras", dict(user=bid)))
         for m, p, b in routes:
             self.assertEqual((code(m, p, b, boss), code(m, p, b, ali), code(m, p, b)), (403, 403, 401), p)  # nobody is admin yet
         app.ADMIN = "boss"
@@ -104,6 +104,9 @@ class Public(unittest.TestCase):
         self.assertEqual(code("POST", "/api/admin/password", dict(id=aid, pin="long password 9"), boss), 200)
         self.assertEqual(code("GET", "/api/portfolio", None, ali), 401)
         ali = call("POST", "/api/login", dict(name="Ali", pin="long password 9"))[1]["Set-Cookie"].split(";")[0]
+        sid = next(u["id"] for u in get("/api/admin/users", boss) if u["name"] == "Sara")
+        self.assertEqual([code("POST", "/api/admin/delete", dict(id=i), boss) for i in (sid, sid, bid, None)], [200, 404, 400, 404])
+        self.assertEqual([(u["name"], u["trades"]) for u in get("/api/admin/users", boss)], [("Ali", 1), ("Boss", 0)])
         # the admin's name cannot be taken, changed or deleted
         self.assertEqual(code("POST", "/api/settings", dict(name="BOSS", tax=15), ali), 400)
         self.assertEqual(code("POST", "/api/settings", dict(name="Other", tax=15), boss), 400)
