@@ -3,6 +3,7 @@ const $ = (s, r = document) => r.querySelector(s), app = $('#app'), dlg = $('#dl
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const S = { data: null, users: [], tab: 'stocks', open: null, range: 'ALL', sort: 'value', busy: false, companies: null };
 const store = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { } } };
+S.div = store.get('div') !== 'no';
 document.documentElement.dataset.theme = store.get('theme') || (matchMedia('(prefers-color-scheme:dark)').matches ? 'dark' : 'light');
 
 // ---------- formatting ----------
@@ -125,31 +126,38 @@ async function enter() { S.open = null; S.tab = 'stocks'; await load(); refresh(
 function show(html) { dlg.innerHTML = html; if (!dlg.open) dlg.showModal(); }
 
 // ---------- dashboard ----------
+/* The data as shown: with "baghair dividend", every profit figure leaves the dividend out. */
+function shown() {
+  const d = S.data; if (S.div) return d;
+  const cut = o => { const pl = o.pl == null ? null : o.pl - o.div; return { ...o, div: 0, pl, pct: pl == null || !o.cost ? null : pl / o.cost * 100 }; };
+  return { ...d, totals: { ...d.totals, net: d.totals.net - d.totals.dividends }, holdings: d.holdings.map(h => ({ ...cut(h), lots: h.lots.map(cut) })), months: d.months.map(m => ({ ...m, div: 0 })) };
+}
 function render() {
-  const d = S.data, t = d.totals, has = d.trades.length, asof = d.holdings.find(h => h.asof)?.asof;
+  const d = shown(), t = d.totals, has = d.trades.length, asof = d.holdings.find(h => h.asof)?.asof;
   const keep = scrollY;
   app.innerHTML = `<div class="wrap"><header class="top"><h1 class="brand">PSX Portfolio</h1>
     <button class="btn main" data-a="pdf">AKD PDF upload</button><button class="btn" data-a="add">Trade likhein</button>
     <button class="btn who" data-a="user">${esc(d.user.name)}</button><button class="btn" data-a="theme" aria-label="Light ya dark theme badlein">${document.documentElement.dataset.theme === 'dark' ? '☀' : '☾'}</button></header>
   ${!has ? `<section class="card empty"><h2>Pehli PDF upload karein</h2><p class="mute">AKD ki Trade Confirmation PDFs chunein ya yahan drag karein. Sab ek saath bhi ho sakti hain.</p><button class="btn main" data-a="pdf">PDFs chunein</button></section>` : `
   <section class="hero"><div><p class="mute">Kul ${t.net < 0 ? 'nuqsan' : 'profit'}</p><p class="big num ${cls(t.net)}">${sign(t.net)}</p>
-    <p class="mute sm">Charges aur dividend shamil hain</p>
+    <p class="mute sm">${S.div ? 'Charges aur dividend shamil hain' : 'Charges shamil hain, dividend shamil nahi'}</p>
     <dl class="num"><div><dt>Aaj ki value</dt><dd>${rs(t.value)}</dd></div><div><dt>Lagaya hua paisa</dt><dd>${rs(t.cost)}</dd></div>
     <div><dt>Mojooda shares par</dt><dd class="${cls(t.unrealised)}">${sign(t.unrealised)} (${pc(t.unrealisedPct)})</dd></div>
     <div><dt>Beche hue shares par</dt><dd class="${cls(t.realised)}">${sign(t.realised)}</dd></div>
-    <div><dt>Dividend (tax ke baad)</dt><dd class="${cls(t.dividends)}">${sign(t.dividends)}</dd></div>
+    <div><dt>Dividend (tax ke baad)${S.div ? '' : ', shamil nahi'}</dt><dd class="${cls(t.dividends)}">${sign(t.dividends)}</dd></div>
     <div><dt>Aakhri session</dt><dd class="${cls(t.day)}">${sign(t.day)}${t.day == null ? '' : ` (${pc(t.dayPct)})`}</dd></div></dl></div>
     <div><div class="chead"><span class="key"><i></i>Value</span><span class="key b"><i></i>Lagaya hua paisa</span><span class="seg">${['1M', '3M', '6M', 'ALL'].map(r => `<button data-a="range" data-r="${r}" aria-pressed="${S.range === r}">${r === 'ALL' ? 'Sab' : r}</button>`).join('')}</span></div><div class="chart" id="main"></div></div></section>
   ${d.unpriced.length ? `<p class="note">In ki price nahi mili, is liye ye upar ke total mein shamil nahi: <b>${esc(d.unpriced.join(', '))}</b></p>` : ''}
   ${Object.keys(d.oversold).length ? `<p class="note">In ki sale ka record hai lekin khareedari ka nahi: <b>${esc(Object.entries(d.oversold).map(([s, n]) => `${s} (${n} shares)`).join(', '))}</b>. Purani PDF upload karein ya trade likhein.</p>` : ''}
   <div class="tabs"><div role="tablist">${[['stocks', 'Stocks'], ['sip', 'Monthly SIP'], ['div', 'Dividend'], ['rec', 'Record']].map(([k, n]) => `<button role="tab" data-a="tab" data-t="${k}" aria-selected="${S.tab === k}">${n}</button>`).join('')}</div>
-  ${S.tab === 'stocks' ? `<label class="sort sm mute">Tarteeb <select id="sort">${[['value', 'Value'], ['pl', 'Profit Rs'], ['pct', 'Profit %'], ['symbol', 'Naam']].map(([k, n]) => `<option value="${k}" ${S.sort === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>` : ''}</div>
+  <div class="sort">${S.tab === 'stocks' || S.tab === 'sip' ? `<label class="sm mute">Profit <select id="div"><option value="yes">Dividend ke sath</option><option value="no" ${S.div ? '' : 'selected'}>Baghair dividend</option></select></label>` : ''}
+  ${S.tab === 'stocks' ? `<label class="sm mute">Tarteeb <select id="sort">${[['value', 'Value'], ['pl', 'Profit Rs'], ['pct', 'Profit %'], ['symbol', 'Naam']].map(([k, n]) => `<option value="${k}" ${S.sort === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>` : ''}</div></div>
   <main>${{ stocks, sip, div: divs, rec }[S.tab]()}</main>`}
   <footer class="sm mute">${has ? `<button class="link" data-a="refresh"></button> ${d.fetched ? `sharespk.com · ${esc(asof || '')} · check: ${new Date(d.fetched * 1000).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true })}` : 'Prices abhi nahi aayin'}` : ''}${backupLinks()}</footer></div>`;
   busy(); charts(); scrollTo(0, keep);
 }
 function stocks() {
-  const hs = [...S.data.holdings].sort((a, b) => S.sort === 'symbol' ? a.symbol.localeCompare(b.symbol) : (b[S.sort] ?? -1e15) - (a[S.sort] ?? -1e15));
+  const hs = [...shown().holdings].sort((a, b) => S.sort === 'symbol' ? a.symbol.localeCompare(b.symbol) : (b[S.sort] ?? -1e15) - (a[S.sort] ?? -1e15));
   if (!hs.length) return '<section class="card empty"><h2>Is waqt koi share nahi</h2><p class="mute">Purani trades Record mein hain.</p></section>';
   return `<section class="card"><div class="row head"><span>Stock</span><span class="r">Shares</span><span class="r">Ausat lagat</span><span class="r">Aaj ki price</span><span class="r">Value</span><span class="r">Profit / nuqsan</span><span></span></div>${hs.map(h => {
     const o = S.open === h.symbol;
@@ -165,7 +173,7 @@ function detail(h) {
     `<tr><td>${dt(l.date)}</td><td>${nf(l.qty)}${l.qty < l.bought ? ` <span class="mute">/ ${nf(l.bought)}</span>` : ''}</td><td>${rs(l.rate, 2)}</td><td class="m">${rs(l.cost, 2)}</td><td class="m">${rs(h.price, 2)}</td><td class="m">${rs(l.value, 2)}</td><td class="m">${l.div ? rs(l.div, 2) : '–'}</td><td class="${cls(l.pl)}"><b>${sign(l.pl, 2)}</b></td><td><span class="pill ${cls(l.pl)}">${arrow(l.pct)}${pc(l.pct) || '–'}</span></td></tr>`).join('')}</tbody></table></div></div>`;
 }
 function sip() {
-  const d = S.data, ms = d.months, now = ms.at(-1), tg = d.user.target, active = ms.filter(m => m.bought);
+  const d = shown(), ms = d.months, now = ms.at(-1), tg = d.user.target, active = ms.filter(m => m.bought);
   return `<section class="card pad"><div class="sip num"><div><p class="mute sm">Ab tak kul khareedari</p><p class="v">${rs(ms.reduce((a, m) => a + m.bought, 0))}</p></div><div><p class="mute sm">Khareedari wale mahine</p><p class="v">${active.length} / ${ms.length}</p></div>
   <div class="prog"><p class="sm"><b>${mon(now.month)}</b> <span class="mute">${tg ? `${rs(now.bought)} / ${rs(tg)}${now.bought >= tg ? ' · target poora' : ` · ${rs(tg - now.bought)} baqi`}` : `${rs(now.bought)} lagaya`}</span></p>${tg ? `<div class="share"><i style="width:${Math.min(100, now.bought / tg * 100)}%"></i></div>` : ''}</div>
   <button class="btn" data-a="user">${tg ? 'Target badlein' : 'Monthly target set karein'}</button></div><div class="chart" id="bars"></div></section>
@@ -276,7 +284,8 @@ document.addEventListener('submit', async e => {
   e.preventDefault(); const f = e.target, btn = $('.main', f), err = $('.err', f); btn.disabled = true; err.textContent = '';
   try { await F[f.dataset.f](Object.fromEntries(new FormData(f))); } catch (x) { err.textContent = x.message; } finally { btn.disabled = false; }
 });
-document.addEventListener('change', e => { if (e.target.id === 'sort') { S.sort = e.target.value; render(); $('#sort').focus(); } });
+document.addEventListener('change', e => { if (e.target.id === 'sort') { S.sort = e.target.value; render(); $('#sort').focus(); }
+  if (e.target.id === 'div') { S.div = e.target.value === 'yes'; store.set('div', e.target.value); render(); $('#div').focus(); } });
 $('#pdfs').onchange = e => { const f = [...e.target.files]; e.target.value = ''; uploads(f); };
 $('#logoFile').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (f) try { await api('/api/logo/' + logoSym, f); S.logoV = Date.now(); await load(); } catch (x) { toast(x.message); } };
 $('#backupFile').onchange = e => {
