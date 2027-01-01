@@ -520,10 +520,10 @@ class Handler(BaseHTTPRequestHandler):
 
 def wsgi(env, start):
     """Entry point for a web host. HTTPS is required: the login cookie is never sent over plain http."""
-    on_render = bool(os.environ.get("RENDER"))
-    if on_render and not (store.URL and store.TOKEN):
+    on_vercel = bool(os.environ.get("VERCEL"))
+    if on_vercel and not (store.URL and store.TOKEN):
         start("500 Internal Server Error", [("Content-Type", "text/plain; charset=utf-8")])
-        return [b"TURSO_DATABASE_URL aur TURSO_AUTH_TOKEN Render ke Environment page par set karein."]
+        return [b"TURSO_DATABASE_URL aur TURSO_AUTH_TOKEN Vercel ki Environment Variables mein set karein, phir Redeploy karein."]
     if not READY:
         try:
             setup()
@@ -532,8 +532,8 @@ def wsgi(env, start):
             start("500 Internal Server Error", [("Content-Type", "text/plain; charset=utf-8")])
             return [b"Database se rabta nahi hua. TURSO_DATABASE_URL aur TURSO_AUTH_TOKEN check karein."]
         READY.append(1)
-    # Render sits behind Cloudflare, which sets this header. Guessing is also limited per account, whatever the address.
-    ip = (on_render and env.get("HTTP_CF_CONNECTING_IP")) or env.get("REMOTE_ADDR") or ""
+    # On Vercel the visitor address is in this header. Guessing is also limited per account, whatever the address.
+    ip = (on_vercel and env.get("HTTP_X_REAL_IP")) or env.get("REMOTE_ADDR") or ""
     path = env.get("PATH_INFO") or "/"
     try:
         size = int(env.get("CONTENT_LENGTH") or 0)
